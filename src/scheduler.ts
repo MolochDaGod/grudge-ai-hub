@@ -205,11 +205,15 @@ export async function runDailyAudit(env: Env, now: number) {
 
   // Daily digest alert only if yesterday had notable instability
   if (openHours >= 2 && env.ALERT_WEBHOOK) {
+    const msg = `📊 Legion daily digest: ${openHours}/24 hrs had breakers open yesterday. Review /v1/health/detail.`;
+    // Discord webhooks read `content`, Slack webhooks read `text`: send both.
     await fetch(env.ALERT_WEBHOOK, {
       method: "POST",
-      body: JSON.stringify({
-        text: `📊 Legion daily digest: ${openHours}/24 hrs had breakers open yesterday. Review /v1/health/detail.`,
-      }),
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: msg, content: msg }),
+    }).then((r) => {
+      if (!r.ok) console.warn(`healer: daily digest webhook HTTP ${r.status}`);
+      return r.body?.cancel();
     }).catch(() => {});
   }
 }
