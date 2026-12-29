@@ -35,6 +35,21 @@ database_id   = "42ada55e-2095-46da-840b-6bb301a57253"
 binding = "KV"
 id      = "486553dfacdc40b394e630b1cdfa97d6"
 
+# Healer reports + alert dedupe (keys prefixed healer:/alert:) — shares the main KV.
+# Swap the id for the dedicated namespace if you made one.
+[[kv_namespaces]]
+binding = "LEGION_HEALER_KV"
+id      = "486553dfacdc40b394e630b1cdfa97d6"
+
+# Provider circuit breaker (SQLite Durable Object, class exported from index.js)
+[[durable_objects.bindings]]
+name       = "LEGION_BREAKER"
+class_name = "LegionBreaker"
+
+[[migrations]]
+tag                = "v1"
+new_sqlite_classes = ["LegionBreaker"]
+
 # Secrets (wrangler secret put …) — also run scripts/set-gemini-secret.ps1
 # OBSERVATORY_KEY, GEMINI_API_KEY, GROQ_API_KEY, PUTER_AUTH_TOKEN (admin deployer only),
 # ELEVEN_LABS_API (light TTS), VPS_INTERNAL_KEY, WORKERS_AI_USER_TOKEN
@@ -43,6 +58,9 @@ id      = "486553dfacdc40b394e630b1cdfa97d6"
 
 [vars]
 ENVIRONMENT              = "production"
+# AI Gateway (self-healing layer)
+AI_GATEWAY_SLUG              = "legion"
+AI_GATEWAY_CACHE_TTL_SECONDS = "300"
 DEFAULT_AI_MODEL         = "google/gemini-3.5-flash"
 PUTER_CHAT_MODEL         = "claude-fable-5-1"
 PUTER_STRONG_MODEL       = "gpt-6-astra"
@@ -77,7 +95,7 @@ zone_id = "e8c0c2ee3063f24eb31affddabf9730a"
 
 # Daily growth smoke (free AI + Spawn doors) — see docs/GROWTH_CADENCE_SSOT.md
 [triggers]
-crons = ["0 14 * * *"]
+crons = ["0 14 * * *", "* * * * *"]   # daily growth smoke + every-minute healer
 
 # ── Staging ───────────────────────────────────────────────────────────────────
 [env.staging]

@@ -1,0 +1,25 @@
+{
+  "name": "grudge-discord-tickets",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-09-20",
+  "compatibility_flags": ["nodejs_compat"],
+  "account_id": "ee475864561b02d4588180b8b9acf694",
+  "workers_dev": true,
+  "observability": { "enabled": true, "head_sampling_rate": 1 },
+  // Every minute: scheduled() asks the DiscordGateway DO to (re)connect.
+  "triggers": { "crons": ["* * * * *"] },
+  "durable_objects": {
+    "bindings": [
+      { "name": "GATEWAY", "class_name": "DiscordGateway" },
+      { "name": "TICKET", "class_name": "TicketAgent" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["DiscordGateway", "TicketAgent"] }
+  ],
+  "vars": {
+    "LEGION_URL": "https://ai.grudge-studio.com",
+    "GUILD_ID": "960983121019437076",
+    "DISCORD_APPLICATION_ID": "1471046591220678677"
+  }
+}

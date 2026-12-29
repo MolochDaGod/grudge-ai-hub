@@ -1,0 +1,14 @@
+{
+  "name": "grudge-discord-tickets",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Cloudflare Worker: Discord ticket agent → Legion /v1/agents/support/chat",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "tail": "wrangler tail grudge-discord-tickets"
+  },
+  "devDependencies": {
+    "wrangler": "^4.87.0",
+    "typescript": "^5.8.0"
+  }
+}

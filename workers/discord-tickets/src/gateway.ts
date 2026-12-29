@@ -1,0 +1,178 @@
+import { DurableObject } from "cloudflare:workers";
+import type { Env } from "./types";
+
+const INTENTS = 1 | 512 | 32768; // GUILDS + GUILD_MESSAGES + MESSAGE_CONTENT
+
+function isTicketChannel(
+  env: Env,
+  msg: { channel_id?: string; guild_id?: string },
+  channel: { id?: string; name?: string; parent_id?: string; type?: number } | null,
+): boolean {
+  if (env.GUILD_ID && msg.guild_id && msg.guild_id !== env.GUILD_ID) return false;
+  const cats = (env.TICKET_CATEGORY_IDS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (channel?.parent_id && cats.includes(channel.parent_id)) return true;
+  const name = (channel?.name || "").toLowerCase();
+  if (name.startsWith("ticket-") || name.startsWith("ticket ")) return true;
+  if (channel?.type === 11 || channel?.type === 12) return true; // public/private thread
+  return cats.length === 0 && name.includes("ticket");
+}
+
+export class DiscordGateway extends DurableObject<Env> {
+  private ws: WebSocket | null = null;
+  private seq: number | null = null;
+  private sessionId: string | null = null;
+  private intervalMs = 41250;
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname === "/status") {
+      return Response.json(await this.status());
+    }
+    if (url.pathname === "/connect") {
+      let result: { ok: boolean; reason?: string };
+      try {
+        result = await this.connect();
+      } catch (err) {
+        result = { ok: false, reason: err instanceof Error ? err.message : String(err) };
+      }
+      await this.ctx.storage.put("lastConnect", { at: new Date().toISOString(), ...result });
+      return Response.json(result);
+    }
+    return Response.json({ error: "not found" }, { status: 404 });
+  }
+
+  async status() {
+    return {
+      connected: !!this.ws && this.ws.readyState === WebSocket.OPEN,
+      session: !!this.sessionId,
+      seq: this.seq,
+      last_connect: (await this.ctx.storage.get("lastConnect")) ?? null,
+    };
+  }
+
+  async connect(): Promise<{ ok: boolean; reason?: string }> {
+    if (!this.env.DISCORD_TOKEN) return { ok: false, reason: "DISCORD_TOKEN missing" };
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) return { ok: true, reason: "already" };
+
+    const hello = await fetch("https://discord.com/api/v10/gateway");
+    const gw = (await hello.json()) as { url?: string };
+    const url = `${gw.url || "wss://gateway.discord.gg"}/?v=10&encoding=json`;
+    const ws = new WebSocket(url);
+    this.ws = ws;
+
+    ws.addEventListener("message", (ev) => {
+      void this.onPacket(String(ev.data));
+    });
+    ws.addEventListener("close", () => {
+      this.ws = null;
+      void this.ctx.storage.setAlarm(Date.now() + 5000);
+    });
+    ws.addEventListener("error", () => {
+      try {
+        ws.close();
+      } catch {
+        /* ignore */
+      }
+    });
+    return { ok: true };
+  }
+
+  async alarm() {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify({ op: 1, d: this.seq }));
+      await this.ctx.storage.setAlarm(Date.now() + this.intervalMs);
+      return;
+    }
+    await this.connect();
+  }
+
+  private async onPacket(raw: string) {
+    let pkt: { op: number; t?: string; s?: number | null; d?: Record<string, unknown> };
+    try {
+      pkt = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (typeof pkt.s === "number") this.seq = pkt.s;
+
+    if (pkt.op === 10) {
+      const ms = Number((pkt.d as { heartbeat_interval?: number })?.heartbeat_interval || 41250);
+      this.intervalMs = Math.max(5000, ms);
+      await this.ctx.storage.setAlarm(Date.now() + Math.floor(this.intervalMs * 0.9));
+      if (this.sessionId && this.seq != null) {
+        this.ws?.send(
+          JSON.stringify({
+            op: 6,
+            d: { token: this.env.DISCORD_TOKEN, session_id: this.sessionId, seq: this.seq },
+          }),
+        );
+      } else {
+        this.ws?.send(
+          JSON.stringify({
+            op: 2,
+            d: {
+              token: this.env.DISCORD_TOKEN,
+              intents: INTENTS,
+              properties: { os: "linux", browser: "cloudflare", device: "worker" },
+            },
+          }),
+        );
+      }
+      return;
+    }
+
+    if (pkt.op === 7 || pkt.op === 9) {
+      this.sessionId = null;
+      this.ws?.close();
+      return;
+    }
+
+    if (pkt.op === 0 && pkt.t === "READY") {
+      this.sessionId = String((pkt.d as { session_id?: string })?.session_id || "");
+      return;
+    }
+
+    if (pkt.op === 0 && pkt.t === "MESSAGE_CREATE") {
+      await this.onMessage(pkt.d as Record<string, unknown>);
+    }
+  }
+
+  private async onMessage(d: Record<string, unknown>) {
+    const author = (d.author || {}) as { id?: string; bot?: boolean; username?: string };
+    if (author.bot) return;
+    const content = String(d.content || "");
+    if (!content.trim()) return;
+
+    const guildId = String(d.guild_id || "");
+    const channelId = String(d.channel_id || "");
+    if (this.env.GUILD_ID && guildId && guildId !== this.env.GUILD_ID) return;
+
+    const chRes = await fetch(`https://discord.com/api/v10/channels/${channelId}`, {
+      headers: { Authorization: `Bot ${this.env.DISCORD_TOKEN}` },
+    });
+    const channel = chRes.ok ? ((await chRes.json()) as Record<string, unknown>) : null;
+    if (!isTicketChannel(this.env, { channel_id: channelId, guild_id: guildId }, channel)) {
+      return;
+    }
+
+    const member = (d.member || {}) as { roles?: string[] };
+    const staffRole = this.env.STAFF_ROLE_ID;
+    const staff = !!(staffRole && Array.isArray(member.roles) && member.roles.includes(staffRole));
+
+    const id = this.env.TICKET.idFromName(channelId);
+    const stub = this.env.TICKET.get(id);
+    await stub.fetch("https://ticket/handle", {
+      method: "POST",
+      body: JSON.stringify({
+        channelId,
+        userId: author.id,
+        username: author.username || "user",
+        content,
+        staff,
+      }),
+    });
+  }
+}
