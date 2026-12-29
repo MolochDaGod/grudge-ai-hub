@@ -7,14 +7,19 @@ export async function legionSupport(
   const key = env.GRUDGE_AI_KEY;
   if (!key) return { text: "", escalate: true, error: "GRUDGE_AI_KEY missing" };
 
-  const res = await fetch(`${env.LEGION_URL.replace(/\/$/, "")}/v1/agents/support/chat`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${key}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ messages, max_tokens: 700 }),
-  });
+  let res: Response;
+  try {
+    res = await fetch(`${env.LEGION_URL.replace(/\/$/, "")}/v1/agents/support/chat`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ messages, max_tokens: 700 }),
+    });
+  } catch (err) {
+    return { text: "", escalate: true, error: `legion unreachable: ${err instanceof Error ? err.message : String(err)}` };
+  }
   const data = (await res.json().catch(() => ({}))) as {
     response?: string;
     error?: string;

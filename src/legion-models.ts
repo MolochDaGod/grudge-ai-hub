@@ -124,7 +124,15 @@ export async function runGateway(env: Env, opts: RunOpts) {
     metadata: opts.metadata,
   } as AIGatewayUniversalRequest]);
   const result = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(`gateway ${opts.provider} HTTP ${res.status}`);
+  if (!res.ok) {
+    // Keep the HTTP status on the error (retry.ts decides on err.status) and the gateway's own reason.
+    const why = result && typeof result === "object"
+      ? JSON.stringify((result as any).error ?? (result as any).errors ?? result).slice(0, 160)
+      : "";
+    const err = new Error(`gateway ${opts.provider} HTTP ${res.status}${why ? ": " + why : ""}`) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
 
   return normalize(opts.provider, result);
 }

@@ -266,12 +266,15 @@ async function maybeAlert(env: Env, report: { providers?: Probe[]; public?: Prob
   if (last) return;                       // deduped within TTL
   await env.LEGION_HEALER_KV.put(key, String(Date.now()), { expirationTtl: 15 * 60 });
 
-  await fetch(env.ALERT_WEBHOOK, {
+  // Discord webhooks read `content`, Slack webhooks read `text`: send both.
+  const msg = `🚨 Legion ${level}: ${failures.join(", ")} — /v1/health/detail`;
+  const delivered = await fetch(env.ALERT_WEBHOOK, {
     method: "POST",
-    body: JSON.stringify({
-      text: `🚨 Legion ${level}: ${failures.join(", ")} — /v1/health/detail`,
-    }),
-  }).catch(() => {});
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text: msg, content: msg }),
+  }).then((r) => { r.body?.cancel().catch(() => {}); return r.ok; }).catch(() => false);
+  // Not delivered: drop the dedupe key so the next run tries again.
+  if (!delivered) await env.LEGION_HEALER_KV.delete(key).catch(() => {});
 }
 
 async function persistReport(env: Env, tier: string, report: unknown) {

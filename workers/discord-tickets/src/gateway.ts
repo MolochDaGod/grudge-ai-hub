@@ -16,7 +16,9 @@ function isTicketChannel(
   if (channel?.parent_id && cats.includes(channel.parent_id)) return true;
   const name = (channel?.name || "").toLowerCase();
   if (name.startsWith("ticket-") || name.startsWith("ticket ")) return true;
-  if (channel?.type === 11 || channel?.type === 12) return true; // public/private thread
+  // Threads count only when no ticket categories are configured; with categories, a thread's
+  // parent is a text channel, so the category check above can't vouch for it.
+  if (cats.length === 0 && (channel?.type === 11 || channel?.type === 12)) return true;
   return cats.length === 0 && name.includes("ticket");
 }
 
@@ -25,6 +27,8 @@ export class DiscordGateway extends DurableObject<Env> {
   private seq: number | null = null;
   private sessionId: string | null = null;
   private intervalMs = 41250;
+  private connecting = false;
+  private acked = true;
 
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
@@ -56,12 +60,22 @@ export class DiscordGateway extends DurableObject<Env> {
   async connect(): Promise<{ ok: boolean; reason?: string }> {
     if (!this.env.DISCORD_TOKEN) return { ok: false, reason: "DISCORD_TOKEN missing" };
     if (this.ws && this.ws.readyState === WebSocket.OPEN) return { ok: true, reason: "already" };
-
-    const hello = await fetch("https://discord.com/api/v10/gateway");
-    const gw = (await hello.json()) as { url?: string };
-    const url = `${gw.url || "wss://gateway.discord.gg"}/?v=10&encoding=json`;
-    const ws = new WebSocket(url);
+    // The alarm and the cron can both get here: only one connection attempt at a time.
+    if (this.connecting || (this.ws && this.ws.readyState === WebSocket.CONNECTING)) {
+      return { ok: true, reason: "connecting" };
+    }
+    this.connecting = true;
+    let ws: WebSocket;
+    try {
+      const hello = await fetch("https://discord.com/api/v10/gateway");
+      const gw = (await hello.json()) as { url?: string };
+      const url = `${gw.url || "wss://gateway.discord.gg"}/?v=10&encoding=json`;
+      ws = new WebSocket(url);
+    } finally {
+      this.connecting = false;
+    }
     this.ws = ws;
+    this.acked = true;
 
     ws.addEventListener("message", (ev) => {
       void this.onPacket(String(ev.data));
@@ -82,6 +96,15 @@ export class DiscordGateway extends DurableObject<Env> {
 
   async alarm() {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      if (!this.acked) {
+        // No heartbeat ACK since the last beat: the socket is a zombie. Drop it and reconnect (resumes).
+        const dead = this.ws;
+        this.ws = null;
+        try { dead.close(4000, "no heartbeat ack"); } catch { /* ignore */ }
+        await this.connect();
+        return;
+      }
+      this.acked = false;
       this.ws.send(JSON.stringify({ op: 1, d: this.seq }));
       await this.ctx.storage.setAlarm(Date.now() + this.intervalMs);
       return;
@@ -97,6 +120,17 @@ export class DiscordGateway extends DurableObject<Env> {
       return;
     }
     if (typeof pkt.s === "number") this.seq = pkt.s;
+
+    if (pkt.op === 11) {
+      this.acked = true;
+      return;
+    }
+
+    if (pkt.op === 1) {
+      // Discord asked for a heartbeat now.
+      this.ws?.send(JSON.stringify({ op: 1, d: this.seq }));
+      return;
+    }
 
     if (pkt.op === 10) {
       const ms = Number((pkt.d as { heartbeat_interval?: number })?.heartbeat_interval || 41250);
@@ -125,7 +159,11 @@ export class DiscordGateway extends DurableObject<Env> {
     }
 
     if (pkt.op === 7 || pkt.op === 9) {
-      this.sessionId = null;
+      // 7 = reconnect and resume. 9 = invalid session: d is true when it can still be resumed.
+      if (pkt.op === 9 && (pkt.d as unknown) !== true) {
+        this.sessionId = null;
+        this.seq = null;
+      }
       this.ws?.close();
       return;
     }

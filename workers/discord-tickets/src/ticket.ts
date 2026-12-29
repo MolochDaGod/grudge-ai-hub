@@ -45,19 +45,27 @@ export class TicketAgent extends DurableObject<Env> {
     const ai = await legionSupport(this.env, clipped);
     const escalate = sensitive || ai.escalate || !!ai.error;
 
+    // Staff may have taken over while Legion was answering.
+    if (await this.ctx.storage.get("handoff")) {
+      return { posted: false, escalate: false };
+    }
+
     let text = ai.text || "I could not reach Legion. A staff member will take this.";
+    // Trim the answer before the escalation notice, so a long answer never cuts the staff mention.
+    if (text.length > 1700) text = text.slice(0, 1700) + "…";
     if (escalate) {
       const staff = this.env.STAFF_ROLE_ID ? ` <@&${this.env.STAFF_ROLE_ID}>` : " @here";
       text = `${text}\n\nEscalating to staff.${staff}`;
-      await this.ctx.storage.put("handoff", true);
     }
 
-    if (text.length > 1800) text = text.slice(0, 1800) + "…";
     const post = await replyChannel(this.env, input.channelId, text);
-    if (post.status >= 200 && post.status < 300) {
+    const posted = post.status >= 200 && post.status < 300;
+    if (posted) {
       clipped.push({ role: "assistant", content: text });
       await this.ctx.storage.put("turns", clipped.slice(-12));
+      // Hand off only once staff were actually told; a failed post lets the next message try again.
+      if (escalate) await this.ctx.storage.put("handoff", true);
     }
-    return { posted: post.status >= 200 && post.status < 300, escalate };
+    return { posted, escalate };
   }
 }

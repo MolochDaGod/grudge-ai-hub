@@ -24,4 +24,6 @@ Reset token on **GrudgeWars** application `1471046591220678677` (leaked tokens a
 3. Privileged intents: **Message Content**
 4. Interactions endpoint: `https://grudge-discord-tickets.<subdomain>.workers.dev/interactions`
 5. Invite with `applications.commands` + Send Messages (no Manage Webhooks / Administrator)
-6. `POST /setup` once to register `/ask` on guild `960983121019437076`
+6. `POST /setup` is turned off on purpose: it answers `skipped: true` and registers nothing, because this
+   Worker must not own the Grudge Studio Games app's commands (those stay on grudgeplatform.io/discord/webhooks).
+   To use `/ask` here, register it yourself for this app (`registerCommands` in `src/discord.ts` has the payload).

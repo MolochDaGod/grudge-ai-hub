@@ -24,8 +24,10 @@ export interface Env {
 /** Thresholds per provider. Tuned so a one-off 500 doesn't open the breaker. */
 export const BREAKER_RULES = {
   // open the breaker if this many failures happen within window_ms
-  failure_threshold: 5,
-  window_ms: 60_000,
+  // The healer probes free providers once a minute and paid ones every 5 minutes, so the
+  // window must span several probes: 3 failures inside 20 minutes opens a breaker.
+  failure_threshold: 3,
+  window_ms: 20 * 60_000,
   // once open, stay open for cooldown_ms before trying a single probe
   cooldown_ms: 30_000,
   // a probe success closes; a probe failure re-opens for cooldown_ms
@@ -109,13 +111,21 @@ export class LegionBreaker {
       if (row.state === "open") {
         const since = now - Number(row.opened_at ?? 0);
         if (since >= BREAKER_RULES.cooldown_ms) {
-          // move to half-open and allow a single probe
-          this.sql.exec("UPDATE breakers SET state = 'half-open' WHERE provider = ?", provider);
+          // move to half-open and allow a single probe; opened_at marks when that probe went out
+          this.sql.exec("UPDATE breakers SET state = 'half-open', opened_at = ? WHERE provider = ?", now, provider);
           return json({ allowed: true, state: "half-open", reason: "probe" });
         }
         return json({ allowed: false, state: "open", reason: `cooldown ${BREAKER_RULES.cooldown_ms - since}ms left` });
       }
-      if (row.state === "half-open") return json({ allowed: true, state: "half-open" });
+      if (row.state === "half-open") {
+        // Only the one probe is in flight. If it never reported back, allow a fresh probe after a cooldown.
+        const since = now - Number(row.opened_at ?? 0);
+        if (since >= BREAKER_RULES.cooldown_ms) {
+          this.sql.exec("UPDATE breakers SET opened_at = ? WHERE provider = ?", now, provider);
+          return json({ allowed: true, state: "half-open", reason: "probe" });
+        }
+        return json({ allowed: false, state: "half-open", reason: "probe in flight" });
+      }
       return json({ allowed: true, state: String(row.state) });
     }
 
@@ -144,7 +154,8 @@ export class LegionBreaker {
       const windowStart = Number(row.first_failure_at ?? now);
       const inWindow = (now - windowStart) < BREAKER_RULES.window_ms;
       const failures = inWindow ? Number(row.failures) + 1 : 1;
-      const nextState = failures >= BREAKER_RULES.failure_threshold ? "open" : "closed";
+      // a failed recovery probe re-opens straight away, whatever the count
+      const nextState = row.state === "half-open" || failures >= BREAKER_RULES.failure_threshold ? "open" : "closed";
       this.sql.exec(
         `UPDATE breakers SET failures = ?, first_failure_at = ?, opened_at = ?, last_err = ?, state = ? WHERE provider = ?`,
         failures,

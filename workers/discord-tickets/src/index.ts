@@ -19,7 +19,7 @@ async function gatewayStub(env: Env) {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     if (request.method === "GET" && (url.pathname === "/" || url.pathname === "/health")) {
@@ -58,6 +58,8 @@ export default {
       if (!v.ok) return new Response("bad signature", { status: 401 });
       const body = JSON.parse(v.body) as {
         type: number;
+        token?: string;
+        application_id?: string;
         channel_id?: string;
         member?: { user?: { username?: string }; roles?: string[] };
         data?: { name?: string; options?: { name: string; value: string }[] };
@@ -65,10 +67,20 @@ export default {
       if (body.type === 1) return json({ type: 1 });
       if (body.type === 2 && body.data?.name === "ask") {
         const q = body.data.options?.find((o) => o.name === "question")?.value || "";
-        const ai = await legionSupport(env, [{ role: "user", content: q }]);
-        let content = ai.text || "Legion is unavailable.";
-        if (ai.escalate) content += "\nStaff needed.";
-        return json({ type: 4, data: { content } });
+        // Discord wants a reply within 3 seconds and Legion can take longer: defer, then edit the reply.
+        const appId = body.application_id || env.DISCORD_APPLICATION_ID;
+        ctx.waitUntil((async () => {
+          const ai = await legionSupport(env, [{ role: "user", content: q }]);
+          let content = ai.text || "Legion is unavailable.";
+          if (content.length > 1850) content = content.slice(0, 1850) + "…";
+          if (ai.escalate) content += "\nStaff needed.";
+          await fetch(`https://discord.com/api/v10/webhooks/${appId}/${body.token}/messages/@original`, {
+            method: "PATCH",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ content }),
+          }).catch((err) => console.error("ask follow-up failed:", err instanceof Error ? err.message : String(err)));
+        })());
+        return json({ type: 5 });
       }
       return json({ type: 4, data: { content: "Unknown command." } });
     }
