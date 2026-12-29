@@ -32,6 +32,17 @@ database_id   = "42ada55e-2095-46da-840b-6bb301a57253"
 binding = "KV"
 id      = "486553dfacdc40b394e630b1cdfa97d6"
 
+# Health detail (/v1/health/detail) on this worker's own routes (legion-ai.grudge-studio.com) reads the
+# same reports and breaker as the path worker: the breaker Durable Object lives in grudge-legion-ai.
+[[kv_namespaces]]
+binding = "LEGION_HEALER_KV"
+id      = "486553dfacdc40b394e630b1cdfa97d6"
+
+[[durable_objects.bindings]]
+name        = "LEGION_BREAKER"
+class_name  = "LegionBreaker"
+script_name = "grudge-legion-ai"
+
 [vars]
 ENVIRONMENT              = "production"
 DEFAULT_AI_MODEL         = "google/gemini-3.5-flash"

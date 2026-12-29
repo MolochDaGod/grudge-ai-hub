@@ -13,6 +13,9 @@ export async function verifyDiscordRequest(
   const ts = request.headers.get("X-Signature-Timestamp") || "";
   const body = await request.text();
   if (!sig || !ts || !publicKeyHex) return { ok: false, body };
+  // Reject stale or future-dated requests so a captured signed request can't be replayed later.
+  const age = Math.abs(Date.now() / 1000 - Number(ts));
+  if (!Number.isFinite(age) || age > 300) return { ok: false, body };
   try {
     const key = await crypto.subtle.importKey(
       "raw",

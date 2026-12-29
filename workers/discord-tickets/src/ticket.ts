@@ -6,6 +6,9 @@ import type { Env } from "./types";
 type Turn = { role: "user" | "assistant"; content: string };
 
 export class TicketAgent extends DurableObject<Env> {
+  // User turns run one at a time per ticket, so concurrent messages can't overwrite each other's history.
+  // Staff messages skip the queue: they only set the handoff flag, which each turn re-reads before posting.
+  private turnQueue: Promise<unknown> = Promise.resolve();
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === "/handle" && request.method === "POST") {
@@ -16,8 +19,13 @@ export class TicketAgent extends DurableObject<Env> {
         content: string;
         staff: boolean;
       };
-      const out = await this.handleUserMessage(input);
-      return Response.json(out);
+      if (input.staff) {
+        await this.ctx.storage.put("handoff", true);
+        return Response.json({ posted: false, escalate: false });
+      }
+      const run = this.turnQueue.then(() => this.handleUserMessage(input));
+      this.turnQueue = run.catch(() => {});
+      return Response.json(await run);
     }
     return Response.json({ error: "not found" }, { status: 404 });
   }

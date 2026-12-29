@@ -251,6 +251,9 @@ export default {
 
       // Public gateway routes (worker-owned) — no auth
       if (url.pathname === '/v1/health/detail' && method === 'GET') {
+        if (!env.LEGION_BREAKER) {
+          return finish(obs, request, corsResponse(json({ error: 'health detail not bound on this worker' }, 503), origin), t0);
+        }
         return finish(obs, request, corsResponse(json(await getLatestReport(healerEnv(env))), origin), t0);
       }
       if (url.pathname === '/health' || url.pathname === '/v1/health' || url.pathname === '/api/health') {

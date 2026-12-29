@@ -137,7 +137,7 @@ export class LegionBreaker {
          ON CONFLICT(provider) DO UPDATE SET state='closed', failures=0, first_failure_at=NULL, opened_at=NULL, last_err=NULL`,
         provider,
       );
-      return new Response("", { status: 204 });
+      return new Response(null, { status: 204 });
     }
 
     if (url.pathname === "/failure") {
@@ -148,7 +148,7 @@ export class LegionBreaker {
           `INSERT INTO breakers (provider, state, failures, first_failure_at, last_err) VALUES (?, 'closed', 1, ?, ?)`,
           provider, now, reason,
         );
-        return new Response("", { status: 204 });
+        return new Response(null, { status: 204 });
       }
       // if window elapsed since first failure, restart the count
       const windowStart = Number(row.first_failure_at ?? now);
@@ -165,7 +165,7 @@ export class LegionBreaker {
         nextState,
         provider,
       );
-      return new Response("", { status: 204 });
+      return new Response(null, { status: 204 });
     }
 
     if (url.pathname === "/snapshot") {

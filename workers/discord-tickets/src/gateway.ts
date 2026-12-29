@@ -6,7 +6,7 @@ const INTENTS = 1 | 512 | 32768; // GUILDS + GUILD_MESSAGES + MESSAGE_CONTENT
 function isTicketChannel(
   env: Env,
   msg: { channel_id?: string; guild_id?: string },
-  channel: { id?: string; name?: string; parent_id?: string; type?: number } | null,
+  channel: { id?: string; name?: string; parent_id?: string; type?: number; threadCategory?: string } | null,
 ): boolean {
   if (env.GUILD_ID && msg.guild_id && msg.guild_id !== env.GUILD_ID) return false;
   const cats = (env.TICKET_CATEGORY_IDS || "")
@@ -16,9 +16,11 @@ function isTicketChannel(
   if (channel?.parent_id && cats.includes(channel.parent_id)) return true;
   const name = (channel?.name || "").toLowerCase();
   if (name.startsWith("ticket-") || name.startsWith("ticket ")) return true;
-  // Threads count only when no ticket categories are configured; with categories, a thread's
-  // parent is a text channel, so the category check above can't vouch for it.
-  if (cats.length === 0 && (channel?.type === 11 || channel?.type === 12)) return true;
+  // A thread's parent_id is its text channel; onMessage passes that channel's category as threadCategory.
+  if (channel?.type === 11 || channel?.type === 12) {
+    if (cats.length === 0) return true;
+    return !!channel.threadCategory && cats.includes(channel.threadCategory);
+  }
   return cats.length === 0 && name.includes("ticket");
 }
 
@@ -192,6 +194,14 @@ export class DiscordGateway extends DurableObject<Env> {
       headers: { Authorization: `Bot ${this.env.DISCORD_TOKEN}` },
     });
     const channel = chRes.ok ? ((await chRes.json()) as Record<string, unknown>) : null;
+    // For a thread, look up its parent channel's category so TICKET_CATEGORY_IDS can vouch for it.
+    if (channel && (channel.type === 11 || channel.type === 12) && channel.parent_id && this.env.TICKET_CATEGORY_IDS) {
+      const pRes = await fetch(`https://discord.com/api/v10/channels/${channel.parent_id}`, {
+        headers: { Authorization: `Bot ${this.env.DISCORD_TOKEN}` },
+      });
+      const parent = pRes.ok ? ((await pRes.json()) as { parent_id?: string }) : null;
+      if (parent?.parent_id) channel.threadCategory = parent.parent_id;
+    }
     if (!isTicketChannel(this.env, { channel_id: channelId, guild_id: guildId }, channel)) {
       return;
     }
