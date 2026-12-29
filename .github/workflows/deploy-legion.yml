@@ -9,6 +9,7 @@ on:
     paths:
       - 'index.js'
       - 'lib/**'
+      - 'src/**'
       - 'wrangler.toml'
       - 'wrangler.domain.toml'
       - 'package.json'

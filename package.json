@@ -13,8 +13,10 @@
     "db:skills:director": "wrangler d1 execute grudge-ai-hub --remote --file=migrations/006_threejs_director.sql",
     "db:icons": "wrangler d1 execute grudge-ai-hub --remote --file=migrations/007_icon_reviews.sql",
     "db:skills:ssot": "wrangler d1 execute grudge-ai-hub --remote --file=migrations/008_ssot_overlay.sql",
+    "db:spawn": "wrangler d1 execute grudge-ai-hub --remote --file=migrations/010_spawn_deploys.sql",
     "db:skills:all": "npm run db:skills && npm run db:skills:context && npm run db:skills:director && npm run db:icons && npm run db:skills:ssot",
     "smoke": "node scripts/smoke-deploy.mjs",
+    "deploy:tickets": "wrangler deploy --config workers/discord-tickets/wrangler.jsonc",
     "tail": "wrangler tail grudge-legion-ai",
     "tail:domain": "wrangler tail grudge-ai-hub"
   },

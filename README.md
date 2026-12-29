@@ -5,9 +5,10 @@ Centralized AI gateway for all Grudge Studio apps.
 **Canonical public URL (ONE TRUTH):** `https://ai.grudge-studio.com`  
 **Version:** 1.6.13 (env recipes and fleet wiring in `/v1/context` and `/v1/env-recipes` · poker in `/v1/games` · Forge forwards X-Puter-Token · Coder Fable/Astra SSOT)
 
-> **The live hub runs code this repo doesn't have.** `https://ai.grudge-studio.com/v1/health/detail` answers with service
-> checks and provider breakers (checked 26 Dec 2026), but that route and its breaker aren't in this source: they were
-> deployed from a PC in December. Commit that code before the next deploy from here, or the deploy removes it.
+> **Self-healing layer** (`src/`): an every-minute cron probes the hub's own routes and AI providers, keeps per-provider
+> circuit breakers in the `LegionBreaker` Durable Object, and reports at `GET /v1/health/detail`. Synced into this repo on
+> 28 Dec 2026 from the PC copy that was deployed, together with `/v1/spawn/deploy` (`lib/spawnDeploy.js`, migration 010)
+> and the Discord tickets worker (`workers/discord-tickets`). This repo and the live hub now hold the same code.
 
 **Attach map:** [`docs/FLEET_ATTACH.md`](./docs/FLEET_ATTACH.md)  
 **AI context (Studio + info + agentic + GRD):** [`docs/AI_CONTEXT_SSOT.md`](./docs/AI_CONTEXT_SSOT.md)  

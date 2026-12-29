@@ -20,6 +20,9 @@
  *   POST   /v1/image/generate       Image generation (auth)
  *   POST   /v1/embed                Text embeddings (auth)
  *   POST   /v1/audio/tts            Light ElevenLabs bark (auth, capped)
+ *   GET    /v1/spawn/deploy         Spawn deploy contract, or the caller's rows when a JWT is sent
+ *   POST   /v1/spawn/deploy         Save model + D1 asset pointers for one Spawn world (Grudge ID JWT)
+ *   DELETE /v1/spawn/deploy         Remove the caller's row for ?world=@creator/slug
  *   GET    /v1/admin/usage          Usage analytics (admin)
  *   GET    /v1/admin/health         Provider diagnostics (admin)
  *   GET    /v1/admin/config         Agent role config (admin)
@@ -64,6 +67,14 @@ import {
   CF_MODELS,
 } from './lib/agentSkills.js';
 import {
+  ownerGrudgeId,
+  fleetModelIds,
+  spawnDeployContract,
+  parseDeployBody,
+  roleEnabled,
+  manifestFromRow,
+} from './lib/spawnDeploy.js';
+import {
   buildContextPack,
   ONE_TRUTH,
   AI_DEPLOYABLE,
@@ -72,6 +83,18 @@ import {
   CONTEXT_VERSION,
 } from './lib/fleetContext.js';
 import { listEnvRecipes } from './lib/envRecipes.js';
+// Self-healing layer (circuit breaker DO + tiered cron probes) — see src/
+import { runScheduler } from './src/scheduler.ts';
+import { getLatestReport } from './src/healer.ts';
+export { LegionBreaker } from './src/circuit-breaker.ts';
+
+const HEALER_CRON = '* * * * *';
+// New modules expect GOOGLE_AI_API_KEY; this hub stores Gemini as GEMINI_API_KEY.
+function healerEnv(env) {
+  const e = Object.create(env);
+  e.GOOGLE_AI_API_KEY = env.GOOGLE_AI_API_KEY || env.GEMINI_API_KEY;
+  return e;
+}
 import { Observatory } from './lib/observatory-client.js';
 import {
   handleIconLookup,
@@ -227,6 +250,12 @@ export default {
       // ── Router ─────────────────────────────────────────────────
 
       // Public gateway routes (worker-owned) — no auth
+      if (url.pathname === '/v1/health/detail' && method === 'GET') {
+        if (!env.LEGION_BREAKER) {
+          return finish(obs, request, corsResponse(json({ error: 'health detail not bound on this worker' }, 503), origin), t0);
+        }
+        return finish(obs, request, corsResponse(json(await getLatestReport(healerEnv(env))), origin), t0);
+      }
       if (url.pathname === '/health' || url.pathname === '/v1/health' || url.pathname === '/api/health') {
         return finish(obs, request, corsResponse(await handleHealth(env), origin), t0);
       }
@@ -249,6 +278,9 @@ export default {
       }
       if ((url.pathname === '/v1/games' || url.pathname === '/v1/deployments') && method === 'GET') {
         return finish(obs, request, corsResponse(handleGameDeployments(), origin), t0);
+      }
+      if (url.pathname === '/v1/spawn/deploy' && method === 'GET' && !request.headers.get('Authorization')) {
+        return finish(obs, request, corsResponse(json(spawnDeployContract(currentModelIds(env))), origin), t0);
       }
       if (url.pathname === '/v1/icons/reviews' && method === 'GET') {
         return finish(obs, request, corsResponse(await handleIconReviewsList(url, env), origin), t0);
@@ -410,6 +442,16 @@ export default {
         return finish(obs, request, corsResponse(await handleLightTts(request, env, auth, requestId), origin), t0);
       }
 
+      if (url.pathname === '/v1/spawn/deploy' && method === 'GET') {
+        return finish(obs, request, corsResponse(await handleSpawnDeployList(url, env, auth), origin), t0);
+      }
+      if (url.pathname === '/v1/spawn/deploy' && method === 'POST') {
+        return finish(obs, request, corsResponse(await handleSpawnDeploySave(request, env, auth), origin), t0);
+      }
+      if (url.pathname === '/v1/spawn/deploy' && method === 'DELETE') {
+        return finish(obs, request, corsResponse(await handleSpawnDeployDelete(url, env, auth), origin), t0);
+      }
+
       // ── Admin routes ───────────────────────────────────────────
       if (url.pathname.startsWith('/v1/admin')) {
         if (auth.scope !== 'admin') {
@@ -463,6 +505,11 @@ export default {
    * Writes KV growth:last-check. Does not mutate games or spend paid lanes.
    */
   async scheduled(event, env, ctx) {
+    // Every-minute cron = self-healing probes only. Daily cron keeps the growth smoke.
+    if (event.cron === HEALER_CRON) {
+      ctx.waitUntil(runScheduler(healerEnv(env), event.scheduledTime).catch(() => {}));
+      return;
+    }
     ctx.waitUntil(runGrowthCadenceCheck(env, event));
   },
 };
@@ -1042,6 +1089,121 @@ function handleGameDeployments() {
   });
 }
 
+function currentModelIds(env) {
+  return fleetModelIds(env, {
+    gemini: DEFAULT_GEMINI_MODEL,
+    cfFast: DEFAULT_CF_MODEL,
+    cfStrong: STRONG_CF_MODEL,
+    groq: DEFAULT_GROQ_MODEL,
+    fable: PUTER_FABLE,
+    astra: PUTER_ASTRA,
+    embed: CF_MODELS.embed,
+    image: CF_MODELS.image,
+  });
+}
+
+function spawnJwtRequired() {
+  return json({
+    error: 'Spawn deploy records require a Grudge ID JWT',
+    login: 'https://id.grudge-studio.com/login',
+  }, 403);
+}
+
+async function handleSpawnDeployList(url, env, auth) {
+  const grudgeId = ownerGrudgeId(auth);
+  if (!grudgeId) return spawnJwtRequired();
+  const world = (url.searchParams.get('world') || '').trim().toLowerCase();
+  try {
+    if (world) {
+      const row = await env.DB.prepare(
+        'SELECT * FROM spawn_deploys WHERE grudge_id = ? AND world = ?',
+      ).bind(grudgeId, world).first();
+      return json({
+        ok: true,
+        cook: true,
+        spawnHttp: false,
+        deploy: row ? manifestFromRow(row) : null,
+      });
+    }
+    const { results } = await env.DB.prepare(
+      'SELECT * FROM spawn_deploys WHERE grudge_id = ? ORDER BY updated_at DESC LIMIT 40',
+    ).bind(grudgeId).all();
+    return json({
+      ok: true,
+      grudgeId,
+      count: results.length,
+      deploys: results.map(manifestFromRow),
+    });
+  } catch (err) {
+    return json({ error: 'Spawn deploy table is not ready', detail: err.message }, 503);
+  }
+}
+
+async function handleSpawnDeploySave(request, env, auth) {
+  const grudgeId = ownerGrudgeId(auth);
+  if (!grudgeId) return spawnJwtRequired();
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: 'JSON body required' }, 400);
+  }
+  let parsed;
+  try {
+    parsed = parseDeployBody(body, currentModelIds(env));
+  } catch (err) {
+    return json({ error: err.message }, 400);
+  }
+  if (!(await roleEnabled(env, parsed.role))) {
+    return json({ error: 'role is not an enabled Legion agent' }, 400);
+  }
+  try {
+    await env.DB.prepare(
+      `INSERT INTO spawn_deploys (grudge_id, world, role, model, assets_json, note, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
+       ON CONFLICT(grudge_id, world) DO UPDATE SET
+         role = excluded.role,
+         model = excluded.model,
+         assets_json = excluded.assets_json,
+         note = excluded.note,
+         updated_at = datetime('now')`,
+    ).bind(
+      grudgeId,
+      parsed.world,
+      parsed.role,
+      parsed.model,
+      JSON.stringify(parsed.assets),
+      parsed.note,
+    ).run();
+    const row = await env.DB.prepare(
+      'SELECT * FROM spawn_deploys WHERE grudge_id = ? AND world = ?',
+    ).bind(grudgeId, parsed.world).first();
+    return json({
+      ok: true,
+      cook: true,
+      spawnHttp: false,
+      deploy: manifestFromRow(row),
+    });
+  } catch (err) {
+    return json({ error: 'Could not save the Spawn deploy', detail: err.message }, 503);
+  }
+}
+
+async function handleSpawnDeployDelete(url, env, auth) {
+  const grudgeId = ownerGrudgeId(auth);
+  if (!grudgeId) return spawnJwtRequired();
+  const world = (url.searchParams.get('world') || '').trim().toLowerCase();
+  if (!world) return json({ error: 'world query is required' }, 400);
+  try {
+    const result = await env.DB.prepare(
+      'DELETE FROM spawn_deploys WHERE grudge_id = ? AND world = ?',
+    ).bind(grudgeId, world).run();
+    return json({ ok: true, world, removed: result.meta?.changes || 0 });
+  } catch (err) {
+    return json({ error: 'Could not remove the Spawn deploy', detail: err.message }, 503);
+  }
+}
+
 function handleRapierChecklist() {
   return json({
     ok: true,
@@ -1155,7 +1317,7 @@ async function handlePublicModels(env) {
     agents,
     auth: {
       chat: 'Bearer API key (D1 api_keys) or Grudge ID JWT when JWT_SECRET is set',
-      public: ['/v1/models', '/v1/agents', '/v1/games', '/health', '/v1/ssot', '/v1/context', '/v1/skills'],
+      public: ['/v1/models', '/v1/agents', '/v1/games', '/v1/spawn/deploy', '/health', '/v1/ssot', '/v1/context', '/v1/skills'],
     },
     endpoints: {
       health: 'GET /health',
@@ -1164,6 +1326,7 @@ async function handlePublicModels(env) {
       skills: 'GET /v1/skills',
       agents: 'GET /v1/agents',
       games: 'GET /v1/games',
+      spawn_deploy: 'GET|POST|DELETE /v1/spawn/deploy',
       chat: 'POST /v1/chat',
       agent_chat: 'POST /v1/agents/:role/chat',
       vibe3d: 'POST /v1/agents/vibe3d/chat',

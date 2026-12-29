@@ -90,6 +90,19 @@ Skill: `~/.grok/skills/gruda-ai-router`. Mount at `/api/ai` on `grudge-api` **or
 
 ---
 
+## Corrections and replacements (2026-11-24)
+
+| Broken path | Use instead |
+|-------------|-------------|
+| Railway `POST /api/ai/chat` (404) | Forge `POST /api/free-ai/chat?provider=grudge-ai`, then Legion `/v1/agents/{role}/chat` if `GRUDGE_AI_KEY` is set |
+| A second chat origin on Hermes or n8n | Hermes is the executor. n8n is cron. Legion stays the brain |
+| Social play-gold as the player bank | Bank is the Grudge account at `grudgewarlords.com`. Social is `@survival/grudge-links` |
+| `grudge_id` as the hero key | Handoff is `characterId` (hero UUID) + `era` |
+
+Sub-agents are Legion roles called by the parent Telegram agent (`legion_chat` role). One loop. Do not start a second bot per game.
+
+Spawn doors the agent may send players to: `warlords.grudge.studio`, `grudges.grudge.studio`, `links.grudge.studio`, `spoker.grudge-studio.com`, `ink.grudge.studio`, `nexus.grudge-studio.com`. Play stays on `www.spawn.co`. Telegram tool: `spawn_play_map`.
+
 ## Anti-patterns
 
 - Second public brain domain next to `ai.grudge-studio.com`  
